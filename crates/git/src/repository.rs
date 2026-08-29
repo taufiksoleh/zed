@@ -734,6 +734,11 @@ pub enum LogSource {
     Branch(SharedString),
     Sha(Oid),
     Path(RepoPath),
+    LineRange {
+        path: RepoPath,
+        start_line: u32,
+        end_line: u32,
+    },
 }
 
 impl LogSource {
@@ -753,6 +758,14 @@ impl LogSource {
                 Cow::Borrowed("--"),
                 Cow::Borrowed(path.as_unix_str()),
             ],
+            LogSource::LineRange {
+                path,
+                start_line,
+                end_line,
+            } => vec![Cow::Owned(format!(
+                "-L{start_line},{end_line}:{}",
+                path.as_unix_str()
+            ))],
         }
     }
 }
@@ -3474,6 +3487,9 @@ impl GitRepository for RealGitRepository {
         async move {
             let log_source_args = log_source.get_args();
             let mut git_log_command = vec!["log", GRAPH_COMMIT_FORMAT, log_order.as_arg()];
+            if matches!(log_source, LogSource::LineRange { .. }) {
+                git_log_command.push("--no-patch");
+            }
             git_log_command.extend(log_source_args.iter().map(|arg| arg.as_ref()));
             let mut command = git.build_command(&git_log_command);
             command.stdout(Stdio::piped());
@@ -3546,6 +3562,9 @@ impl GitRepository for RealGitRepository {
         async move {
             let log_source_args = log_source.get_args();
             let mut args = vec!["log", SEARCH_COMMIT_FORMAT];
+            if matches!(log_source, LogSource::LineRange { .. }) {
+                args.push("--no-patch");
+            }
             let hash_query = commit_hash_search_query(search_args.query.as_str())
                 .map(|query| query.to_ascii_lowercase());
 
@@ -4377,6 +4396,25 @@ mod tests {
 
     use super::*;
     use gpui::TestAppContext;
+
+    #[test]
+    fn test_line_history_log_source_arguments() {
+        let path = RepoPath::new(&"src/main.rs").expect("valid repo path");
+        let source = LogSource::LineRange {
+            path,
+            start_line: 12,
+            end_line: 18,
+        };
+
+        assert_eq!(
+            source
+                .get_args()
+                .into_iter()
+                .map(|argument| argument.into_owned())
+                .collect::<Vec<_>>(),
+            vec!["-L12,18:src/main.rs"]
+        );
+    }
 
     fn disable_git_global_config() {
         unsafe {

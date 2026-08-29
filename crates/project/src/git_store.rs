@@ -11076,6 +11076,15 @@ fn log_source_to_proto(log_source: &LogSource) -> proto::GitLogSource {
             LogSource::Path(path) => {
                 proto::git_log_source::Source::Path(path.as_unix_str().to_owned())
             }
+            LogSource::LineRange {
+                path,
+                start_line,
+                end_line,
+            } => proto::git_log_source::Source::LineRange(proto::GitLogSourceLineRange {
+                path: path.as_unix_str().to_owned(),
+                start_line: *start_line,
+                end_line: *end_line,
+            }),
         }),
     }
 }
@@ -11090,6 +11099,16 @@ fn log_source_from_proto(log_source: proto::GitLogSource) -> Result<LogSource> {
         proto::git_log_source::Source::Sha(sha) => Ok(LogSource::Sha(Oid::from_str(&sha)?)),
         proto::git_log_source::Source::Path(path) => {
             Ok(LogSource::Path(RepoPath::from_proto(&path)?))
+        }
+        proto::git_log_source::Source::LineRange(line_range) => {
+            if line_range.start_line == 0 || line_range.end_line < line_range.start_line {
+                anyhow::bail!("invalid git line history range")
+            }
+            Ok(LogSource::LineRange {
+                path: RepoPath::from_proto(&line_range.path)?,
+                start_line: line_range.start_line,
+                end_line: line_range.end_line,
+            })
         }
     }
 }
