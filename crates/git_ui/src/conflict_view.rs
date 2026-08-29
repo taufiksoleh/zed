@@ -6,17 +6,17 @@ use editor::{
     display_map::{BlockContext, BlockPlacement, BlockProperties, BlockStyle, CustomBlockId},
 };
 use gpui::{
-    App, ClickEvent, Context, Empty, Entity, InteractiveElement as _, ParentElement as _,
-    Subscription, Task, WeakEntity,
+    Anchor as PopoverAnchor, App, ClickEvent, Context, Empty, Entity, InteractiveElement as _,
+    ParentElement as _, PromptLevel, Subscription, Task, WeakEntity,
 };
 use language::{Anchor, Buffer, BufferId};
 use project::{
-    ConflictRegion, ConflictSet, ConflictSetUpdate, Project,
+    ConflictRegion, ConflictResolutionSide, ConflictSet, ConflictSetUpdate, Project,
     git_store::{GitStore, GitStoreEvent, RepositoryEvent},
 };
 use settings::Settings;
 use std::{ops::Range, sync::Arc};
-use ui::{ButtonLike, Divider, Tooltip, prelude::*};
+use ui::{ButtonLike, ContextMenu, Divider, PopoverMenu, Tooltip, prelude::*};
 use util::debug_panic;
 use workspace::{HideStatusItem, StatusItemView, Workspace, item::ItemHandle};
 use zed_actions::agent::{
@@ -393,6 +393,7 @@ fn render_conflict_buttons(
                     }
                 }),
         )
+        .child(render_resolve_all_menu(conflict, editor.clone()))
         .when(is_ai_enabled, |this| {
             this.child(Divider::vertical()).child(
                 Button::new("resolve-with-agent", "Resolve with Agent")
@@ -442,6 +443,109 @@ fn render_conflict_buttons(
             )
         })
         .into_any()
+}
+
+fn render_resolve_all_menu(
+    conflict: &ConflictRegion,
+    editor: WeakEntity<Editor>,
+) -> impl IntoElement {
+    let conflict = conflict.clone();
+
+    PopoverMenu::new(format!("resolve-all-conflicts-{:?}", conflict.range.start))
+        .trigger_with_tooltip(
+            IconButton::new("resolve-all-conflicts-menu", IconName::Ellipsis)
+                .icon_size(IconSize::Small),
+            Tooltip::text("Resolve all conflicts in this file"),
+        )
+        .anchor(PopoverAnchor::TopRight)
+        .menu(move |window, cx| {
+            let head_editor = editor.clone();
+            let head_conflict = conflict.clone();
+            let incoming_editor = editor.clone();
+            let incoming_conflict = conflict.clone();
+
+            Some(ContextMenu::build(window, cx, move |menu, _, _| {
+                menu.entry("Use HEAD for All", None, move |window, cx| {
+                    prompt_resolve_all_conflicts(
+                        head_editor.clone(),
+                        head_conflict.clone(),
+                        ConflictResolutionSide::Ours,
+                        window,
+                        cx,
+                    );
+                })
+                .entry("Use Incoming for All", None, move |window, cx| {
+                    prompt_resolve_all_conflicts(
+                        incoming_editor.clone(),
+                        incoming_conflict.clone(),
+                        ConflictResolutionSide::Theirs,
+                        window,
+                        cx,
+                    );
+                })
+            }))
+        })
+}
+
+fn prompt_resolve_all_conflicts(
+    editor: WeakEntity<Editor>,
+    conflict: ConflictRegion,
+    side: ConflictResolutionSide,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let Some((buffer, conflict_set)) = editor
+        .update(cx, |editor, cx| {
+            let buffer_id = conflict.ours.end.buffer_id;
+            let buffer = editor.buffer().read(cx).buffer(buffer_id)?.clone();
+            let conflict_set = editor
+                .addon::<ConflictAddon>()?
+                .buffers
+                .get(&buffer_id)?
+                .conflict_set
+                .clone();
+            Some((buffer, conflict_set))
+        })
+        .ok()
+        .flatten()
+    else {
+        return;
+    };
+
+    let conflict_count = conflict_set.read(cx).snapshot().conflicts.len();
+    if conflict_count == 0 {
+        return;
+    }
+
+    let (side_label, confirmation_label) = match side {
+        ConflictResolutionSide::Ours => ("HEAD", "Use HEAD"),
+        ConflictResolutionSide::Theirs => ("Incoming", "Use Incoming"),
+    };
+    let detail = format!(
+        "This will resolve {conflict_count} conflict{} in this file.",
+        if conflict_count == 1 { "" } else { "s" }
+    );
+    let answer = window.prompt(
+        PromptLevel::Warning,
+        &format!("Use {side_label} for all conflicts in this file?"),
+        Some(&detail),
+        &[confirmation_label, "Cancel"],
+        cx,
+    );
+
+    window
+        .spawn(cx, async move |cx| {
+            if answer.await != Ok(0) {
+                return anyhow::Ok(());
+            }
+
+            editor.update(cx, |_, cx| {
+                let conflict_snapshot = conflict_set.read(cx).snapshot();
+                conflict_snapshot.resolve_all(buffer, side, cx);
+            })?;
+            Ok(())
+        })
+        .detach();
 }
 
 fn collect_conflicted_file_paths(project: &Project, cx: &App) -> Vec<String> {

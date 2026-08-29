@@ -93,7 +93,7 @@ pub fn init(cx: &mut App) {
             };
             let git_store = workspace.project().read(cx).git_store().clone();
             git_graph::open_or_reuse_graph(
-                workspace, repo_id, git_store, log_source, None, window, cx,
+                workspace, repo_id, git_store, log_source, None, None, window, cx,
             );
         },
         cx,
