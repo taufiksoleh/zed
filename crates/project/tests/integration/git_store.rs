@@ -98,6 +98,58 @@ mod conflict_set_tests {
         assert_eq!(conflicts_in_range.len(), 0);
     }
 
+    #[gpui::test]
+    fn test_resolve_all_conflicts(cx: &mut TestAppContext) {
+        let conflicted_text = r#"
+            before
+            <<<<<<< HEAD
+            ours one
+            =======
+            theirs one
+            >>>>>>> incoming
+            between
+            <<<<<<< HEAD
+            ours two
+            ||||||| base
+            base two
+            =======
+            theirs two
+            >>>>>>> incoming
+            after
+        "#
+        .unindent();
+
+        for (index, side, expected_text) in [
+            (
+                1,
+                ConflictResolutionSide::Ours,
+                "before\nours one\nbetween\nours two\nafter\n",
+            ),
+            (
+                2,
+                ConflictResolutionSide::Theirs,
+                "before\ntheirs one\nbetween\ntheirs two\nafter\n",
+            ),
+        ] {
+            let buffer_id = BufferId::new(index).unwrap();
+            let buffer = cx.update(|cx| {
+                cx.new(|_| Buffer::new(ReplicaId::LOCAL, buffer_id, conflicted_text.clone()))
+            });
+            let conflict_snapshot =
+                buffer.read_with(cx, |buffer, _| ConflictSet::parse(&buffer.snapshot()));
+
+            cx.update(|cx| {
+                conflict_snapshot.resolve_all(buffer.clone(), side, cx);
+            });
+
+            let text = buffer.read_with(cx, |buffer, _| buffer.text());
+            assert_eq!(text, expected_text);
+            let remaining_conflicts =
+                buffer.read_with(cx, |buffer, _| ConflictSet::parse(&buffer.snapshot()));
+            assert!(remaining_conflicts.conflicts.is_empty());
+        }
+    }
+
     #[test]
     fn test_nested_conflict_markers() {
         // Create a buffer with nested conflict markers

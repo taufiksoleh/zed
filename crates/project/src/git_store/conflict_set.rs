@@ -20,6 +20,12 @@ pub struct ConflictSetSnapshot {
     pub conflicts: Arc<[ConflictRegion]>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConflictResolutionSide {
+    Ours,
+    Theirs,
+}
+
 impl ConflictSetSnapshot {
     pub fn conflicts_in_range(
         &self,
@@ -47,6 +53,30 @@ impl ConflictSetSnapshot {
                 })
                 .unwrap_err();
         &self.conflicts[start_ix..end_ix]
+    }
+
+    pub fn resolve_all(
+        &self,
+        buffer: Entity<language::Buffer>,
+        side: ConflictResolutionSide,
+        cx: &mut App,
+    ) {
+        let buffer_snapshot = buffer.read(cx).snapshot();
+        let edits: Vec<_> = self
+            .conflicts
+            .iter()
+            .flat_map(|conflict| {
+                let range = match side {
+                    ConflictResolutionSide::Ours => &conflict.ours,
+                    ConflictResolutionSide::Theirs => &conflict.theirs,
+                };
+                conflict.resolution_edits(&buffer_snapshot, std::slice::from_ref(range))
+            })
+            .collect();
+
+        buffer.update(cx, |buffer, cx| {
+            buffer.edit(edits, None, cx);
+        });
     }
 
     pub fn compare(&self, other: &Self, buffer: &text::BufferSnapshot) -> ConflictSetUpdate {
@@ -108,24 +138,33 @@ impl ConflictRegion {
         cx: &mut App,
     ) {
         let buffer_snapshot = buffer.read(cx).snapshot();
+        let deletions = self.resolution_edits(&buffer_snapshot, ranges);
+
+        buffer.update(cx, |buffer, cx| {
+            buffer.edit(deletions, None, cx);
+        });
+    }
+
+    fn resolution_edits(
+        &self,
+        buffer_snapshot: &text::BufferSnapshot,
+        ranges: &[Range<Anchor>],
+    ) -> Vec<(Range<usize>, &'static str)> {
         let mut deletions = Vec::new();
-        let empty = "";
         let outer_range = self.range.to_offset(&buffer_snapshot);
         let mut offset = outer_range.start;
         for kept_range in ranges {
             let kept_range = kept_range.to_offset(&buffer_snapshot);
             if kept_range.start > offset {
-                deletions.push((offset..kept_range.start, empty));
+                deletions.push((offset..kept_range.start, ""));
             }
             offset = kept_range.end;
         }
         if outer_range.end > offset {
-            deletions.push((offset..outer_range.end, empty));
+            deletions.push((offset..outer_range.end, ""));
         }
 
-        buffer.update(cx, |buffer, cx| {
-            buffer.edit(deletions, None, cx);
-        });
+        deletions
     }
 }
 
